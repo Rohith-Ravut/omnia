@@ -231,6 +231,31 @@ validate_env() {
         warnings=$((warnings + 1))
     fi
 
+    # --- Validate canonical OIM hostname is a valid DNS name (RFC 1123) ---
+    local _dns_error
+    _dns_error=$(python3 - "${SYSTEM_OIM_HOSTNAME}" <<'PYEOF'
+import re, sys
+fqdn = sys.argv[1]
+if len(fqdn) > 253:
+    print(f"canonical hostname '{fqdn}' exceeds 253 characters ({len(fqdn)})")
+    sys.exit(0)
+label_re = re.compile(r'^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$')
+for label in fqdn.split('.'):
+    if not label:
+        print(f"canonical hostname '{fqdn}' contains an empty label")
+        sys.exit(0)
+    if not label_re.match(label):
+        print(f"canonical hostname '{fqdn}' contains invalid DNS label '{label}' — labels must contain only letters, digits and hyphens (RFC 1123)")
+        sys.exit(0)
+PYEOF
+    )
+    if [ -n "$_dns_error" ]; then
+        echo -e "${RED}ERROR: ${_dns_error}${NC}"
+        echo -e "${YELLOW}  SYSTEM_OIM_HOSTNAME is derived from SYSTEM_HOSTNAME and SYSTEM_DOMAIN_NAME${NC}"
+        echo -e "${YELLOW}  Fix: update SYSTEM_HOSTNAME or SYSTEM_DOMAIN_NAME in ${env_file}${NC}"
+        errors=$((errors + 1))
+    fi
+
     # --- Validate admin IP is assigned to a local interface ---
     local all_ips
     all_ips="$(hostname -I 2>/dev/null || ip -4 addr show | grep -oP '(?<=inet\s)\d+\.\d+\.\d+\.\d+' 2>/dev/null || true)"
@@ -250,63 +275,105 @@ validate_env() {
         fi
     fi
 
-    # --- Validate admin IPv6 is assigned to the same NIC as IPv4 (when set) ---
+    # --- Validate and normalize admin IPv6 (syntax, class, canonical form, interface) ---
     if [ -n "${SYSTEM_ADMIN_NIC_IPV6:-}" ]; then
-        # Determine which interface carries the IPv4 address
-        local ipv4_iface
-        ipv4_iface="$(ip -o addr show 2>/dev/null | grep "inet ${SYSTEM_ADMIN_NIC_IPV4}/" | awk '{print $2}' | head -1)"
-        if [ -z "$ipv4_iface" ]; then
-            # Fallback: check any interface (original behavior)
-            ipv4_iface=""
-        fi
+        # Step 1: Parse, validate class, and normalize to canonical (RFC 5952) form.
+        # Accepted: global unicast and unique-local.
+        # Rejected: link-local, loopback, multicast, unspecified, IPv4-mapped.
+        local _ipv6_result
+        _ipv6_result=$(python3 - "${SYSTEM_ADMIN_NIC_IPV6}" <<'PYEOF'
+import ipaddress, sys
+raw = sys.argv[1]
+try:
+    addr = ipaddress.ip_address(raw)
+except ValueError:
+    print(f"INVALID:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is not a valid IPv6 address")
+    sys.exit(0)
+if not isinstance(addr, ipaddress.IPv6Address):
+    print(f"INVALID:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is not an IPv6 address")
+    sys.exit(0)
+if addr.is_link_local:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is a link-local address — only global unicast and unique-local addresses are accepted")
+elif addr.is_loopback:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is a loopback address — only global unicast and unique-local addresses are accepted")
+elif addr.is_multicast:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is a multicast address — only global unicast and unique-local addresses are accepted")
+elif addr.is_unspecified:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is the unspecified address — only global unicast and unique-local addresses are accepted")
+elif addr.ipv4_mapped:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is an IPv4-mapped address — only global unicast and unique-local addresses are accepted")
+elif addr.is_reserved:
+    print(f"REJECTED:SYSTEM_ADMIN_NIC_IPV6 ({raw}) is a reserved address — only global unicast and unique-local addresses are accepted")
+else:
+    # Valid — emit canonical (compressed, lowercase) form
+    print(f"OK:{str(addr)}")
+PYEOF
+        )
+        local _ipv6_status="${_ipv6_result%%:*}"
+        local _ipv6_msg="${_ipv6_result#*:}"
 
-        local ipv6_found=false
-        if [ -n "$ipv4_iface" ]; then
-            # Check only the interface that carries the IPv4 address
-            local iface_ipv6
-            iface_ipv6="$(ip -6 addr show dev "$ipv4_iface" scope global 2>/dev/null \
-                | grep -oP '(?<=inet6\s)[0-9a-fA-F:]+' || true)"
-            if [ -n "$iface_ipv6" ]; then
-                for ip in $iface_ipv6; do
-                    if [ "$ip" = "$SYSTEM_ADMIN_NIC_IPV6" ]; then
-                        ipv6_found=true
-                        break
-                    fi
-                done
+        if [ "$_ipv6_status" = "INVALID" ] || [ "$_ipv6_status" = "REJECTED" ]; then
+            echo -e "${RED}ERROR: ${_ipv6_msg}${NC}"
+            echo -e "${YELLOW}  Fix: update SYSTEM_ADMIN_NIC_IPV6 in ${env_file}, or remove it to disable dual-stack${NC}"
+            errors=$((errors + 1))
+        elif [ "$_ipv6_status" = "OK" ]; then
+            # Normalize to canonical form for all subsequent comparisons
+            SYSTEM_ADMIN_NIC_IPV6="$_ipv6_msg"
+            export SYSTEM_ADMIN_NIC_IPV6
+
+            # Step 2: Verify the address is assigned to the same NIC as IPv4
+            local ipv4_iface
+            ipv4_iface="$(ip -o addr show 2>/dev/null | grep "inet ${SYSTEM_ADMIN_NIC_IPV4}/" | awk '{print $2}' | head -1)"
+            if [ -z "$ipv4_iface" ]; then
+                ipv4_iface=""
             fi
-            if [ "$ipv6_found" = false ]; then
-                echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 (${SYSTEM_ADMIN_NIC_IPV6}) is not assigned to interface '${ipv4_iface}'${NC}"
-                echo -e "${YELLOW}  The IPv6 address must be on the same NIC as SYSTEM_ADMIN_NIC_IPV4 (${SYSTEM_ADMIN_NIC_IPV4})${NC}"
+
+            local ipv6_found=false
+            if [ -n "$ipv4_iface" ]; then
+                local iface_ipv6
+                iface_ipv6="$(ip -6 addr show dev "$ipv4_iface" scope global 2>/dev/null \
+                    | grep -oP '(?<=inet6\s)[0-9a-fA-F:]+' || true)"
                 if [ -n "$iface_ipv6" ]; then
-                    echo -e "${YELLOW}  IPv6 addresses on ${ipv4_iface}: ${iface_ipv6}${NC}"
-                else
-                    echo -e "${YELLOW}  No global IPv6 addresses found on ${ipv4_iface}${NC}"
+                    for ip in $iface_ipv6; do
+                        if [ "$ip" = "$SYSTEM_ADMIN_NIC_IPV6" ]; then
+                            ipv6_found=true
+                            break
+                        fi
+                    done
                 fi
-                echo -e "${YELLOW}  Fix: update SYSTEM_ADMIN_NIC_IPV6 in ${env_file}, or remove it to disable dual-stack${NC}"
-                errors=$((errors + 1))
-            fi
-        else
-            # IPv4 interface not found — fall back to any-interface check
-            local all_ipv6
-            all_ipv6="$(ip -6 addr show scope global 2>/dev/null \
-                | grep -oP '(?<=inet6\s)[0-9a-fA-F:]+' || true)"
-            if [ -n "$all_ipv6" ]; then
-                for ip in $all_ipv6; do
-                    if [ "$ip" = "$SYSTEM_ADMIN_NIC_IPV6" ]; then
-                        ipv6_found=true
-                        break
-                    fi
-                done
                 if [ "$ipv6_found" = false ]; then
-                    echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 (${SYSTEM_ADMIN_NIC_IPV6}) is not assigned to any local interface${NC}"
-                    echo -e "${YELLOW}  Available IPv6 addresses: ${all_ipv6}${NC}"
+                    echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 (${SYSTEM_ADMIN_NIC_IPV6}) is not assigned to interface '${ipv4_iface}'${NC}"
+                    echo -e "${YELLOW}  The IPv6 address must be on the same NIC as SYSTEM_ADMIN_NIC_IPV4 (${SYSTEM_ADMIN_NIC_IPV4})${NC}"
+                    if [ -n "$iface_ipv6" ]; then
+                        echo -e "${YELLOW}  IPv6 addresses on ${ipv4_iface}: ${iface_ipv6}${NC}"
+                    else
+                        echo -e "${YELLOW}  No global IPv6 addresses found on ${ipv4_iface}${NC}"
+                    fi
                     echo -e "${YELLOW}  Fix: update SYSTEM_ADMIN_NIC_IPV6 in ${env_file}, or remove it to disable dual-stack${NC}"
                     errors=$((errors + 1))
                 fi
             else
-                echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 is set but no global IPv6 addresses found on any interface${NC}"
-                echo -e "${YELLOW}  Add an IPv6 address to the admin NIC, or remove SYSTEM_ADMIN_NIC_IPV6 from ${env_file}${NC}"
-                errors=$((errors + 1))
+                local all_ipv6
+                all_ipv6="$(ip -6 addr show scope global 2>/dev/null \
+                    | grep -oP '(?<=inet6\s)[0-9a-fA-F:]+' || true)"
+                if [ -n "$all_ipv6" ]; then
+                    for ip in $all_ipv6; do
+                        if [ "$ip" = "$SYSTEM_ADMIN_NIC_IPV6" ]; then
+                            ipv6_found=true
+                            break
+                        fi
+                    done
+                    if [ "$ipv6_found" = false ]; then
+                        echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 (${SYSTEM_ADMIN_NIC_IPV6}) is not assigned to any local interface${NC}"
+                        echo -e "${YELLOW}  Available IPv6 addresses: ${all_ipv6}${NC}"
+                        echo -e "${YELLOW}  Fix: update SYSTEM_ADMIN_NIC_IPV6 in ${env_file}, or remove it to disable dual-stack${NC}"
+                        errors=$((errors + 1))
+                    fi
+                else
+                    echo -e "${RED}ERROR: SYSTEM_ADMIN_NIC_IPV6 is set but no global IPv6 addresses found on any interface${NC}"
+                    echo -e "${YELLOW}  Add an IPv6 address to the admin NIC, or remove SYSTEM_ADMIN_NIC_IPV6 from ${env_file}${NC}"
+                    errors=$((errors + 1))
+                fi
             fi
         fi
     fi
@@ -378,21 +445,113 @@ PYEOF
     fi
 
     # --- Ensure /etc/hosts has dual-stack entries for the OIM hostname ---
+    # Rules (FR-2.2):
+    #   - Omnia-marked lines are owned by Omnia — removed and re-added each run.
+    #   - Unmarked lines pointing to the correct address are kept (operator-owned).
+    #   - Unmarked lines pointing to a different address are a conflict — fail setup.
+    #   - Two or more unmarked lines that disagree are a conflict — fail setup.
+    #   - Omnia never silently deletes operator-owned lines.
     local hosts_file="/etc/hosts"
     local hosts_marker="# Omnia OIM dual-stack hostname"
-    # Remove any previous Omnia-managed entries (idempotent)
-    if grep -q "$hosts_marker" "$hosts_file" 2>/dev/null; then
-        sed -i "/${hosts_marker}/d" "$hosts_file"
-    fi
-    # Remove any pre-existing entries for the OIM hostname (unmarked manual entries)
-    if grep -q "${SYSTEM_OIM_HOSTNAME}" "$hosts_file" 2>/dev/null; then
-        sed -i "/[[:space:]]${SYSTEM_OIM_HOSTNAME}\\b/d" "$hosts_file"
-    fi
-    # Add IPv4 entry
-    echo "${SYSTEM_ADMIN_NIC_IPV4}  ${SYSTEM_OIM_HOSTNAME} ${SYSTEM_HOSTNAME}  ${hosts_marker}" >> "$hosts_file"
-    # Add IPv6 entry when configured
-    if [ -n "${SYSTEM_ADMIN_NIC_IPV6:-}" ]; then
-        echo "${SYSTEM_ADMIN_NIC_IPV6}  ${SYSTEM_OIM_HOSTNAME} ${SYSTEM_HOSTNAME}  ${hosts_marker}" >> "$hosts_file"
+
+    # Step 1: Check unmarked (operator) entries for conflicts before any modification.
+    local _hosts_result
+    _hosts_result=$(python3 - \
+        "$hosts_file" \
+        "$hosts_marker" \
+        "${SYSTEM_OIM_HOSTNAME}" \
+        "${SYSTEM_ADMIN_NIC_IPV4}" \
+        "${SYSTEM_ADMIN_NIC_IPV6:-}" <<'PYEOF'
+import sys
+
+hosts_file   = sys.argv[1]
+marker       = sys.argv[2]
+fqdn         = sys.argv[3]
+expected_v4  = sys.argv[4]
+expected_v6  = sys.argv[5]  # may be ""
+
+try:
+    lines = open(hosts_file).readlines()
+except FileNotFoundError:
+    # No hosts file — nothing to conflict
+    print("OK")
+    sys.exit(0)
+
+conflicts = []       # lines that conflict with expected addresses
+matching_v4 = False  # unmarked line already maps fqdn to the correct IPv4
+matching_v6 = False  # unmarked line already maps fqdn to the correct IPv6
+
+for i, raw in enumerate(lines, 1):
+    line = raw.strip()
+    if not line or line.startswith('#'):
+        continue
+    if marker in raw:
+        continue  # Omnia-managed — will be replaced
+    # Split: first field is IP, remaining fields are hostnames
+    parts = line.split()
+    if len(parts) < 2:
+        continue
+    ip = parts[0]
+    names = parts[1:]
+    # Check if this line maps the canonical FQDN
+    if fqdn not in names:
+        continue
+    # Unmarked line maps the FQDN — check the address
+    if ip == expected_v4:
+        matching_v4 = True
+    elif ip == expected_v6 and expected_v6:
+        matching_v6 = True
+    else:
+        conflicts.append(f"  line {i}: {raw.rstrip()}")
+
+if conflicts:
+    print("CONFLICT")
+    for c in conflicts:
+        print(c)
+else:
+    # Report which addresses already have an unmarked match
+    flags = []
+    if matching_v4:
+        flags.append("v4_match")
+    if matching_v6:
+        flags.append("v6_match")
+    print("OK:" + ",".join(flags))
+PYEOF
+    )
+
+    local _hosts_status="${_hosts_result%%$'\n'*}"
+    if [ "$_hosts_status" = "CONFLICT" ]; then
+        echo -e "${RED}ERROR: /etc/hosts contains operator-managed entries for ${SYSTEM_OIM_HOSTNAME} that conflict with the declared addresses${NC}"
+        while IFS= read -r _line; do
+            [ "$_line" = "CONFLICT" ] && continue
+            echo -e "${RED}  ${_line}${NC}"
+        done <<< "$_hosts_result"
+        echo -e "${YELLOW}  Expected: ${SYSTEM_ADMIN_NIC_IPV4} -> ${SYSTEM_OIM_HOSTNAME}${NC}"
+        if [ -n "${SYSTEM_ADMIN_NIC_IPV6:-}" ]; then
+            echo -e "${YELLOW}  Expected: ${SYSTEM_ADMIN_NIC_IPV6} -> ${SYSTEM_OIM_HOSTNAME}${NC}"
+        fi
+        echo -e "${YELLOW}  Fix: correct or remove the conflicting lines in ${hosts_file}, then rerun setup${NC}"
+        errors=$((errors + 1))
+    else
+        # Safe to proceed — remove old Omnia-marked entries and add current ones
+        if grep -q "$hosts_marker" "$hosts_file" 2>/dev/null; then
+            sed -i "/${hosts_marker}/d" "$hosts_file"
+        fi
+
+        # Determine which addresses already have an unmarked matching line
+        local _has_v4_match=false _has_v6_match=false
+        local _flags="${_hosts_status#OK:}"
+        [[ "$_flags" == *"v4_match"* ]] && _has_v4_match=true
+        [[ "$_flags" == *"v6_match"* ]] && _has_v6_match=true
+
+        # Add IPv4 managed entry only if no unmarked match exists
+        if [ "$_has_v4_match" = false ]; then
+            echo "${SYSTEM_ADMIN_NIC_IPV4}  ${SYSTEM_OIM_HOSTNAME} ${SYSTEM_HOSTNAME}  ${hosts_marker}" >> "$hosts_file"
+        fi
+        # Add IPv6 managed entry only if IPv6 is declared and no unmarked match exists
+        if [ -n "${SYSTEM_ADMIN_NIC_IPV6:-}" ] && [ "$_has_v6_match" = false ]; then
+            echo "${SYSTEM_ADMIN_NIC_IPV6}  ${SYSTEM_OIM_HOSTNAME} ${SYSTEM_HOSTNAME}  ${hosts_marker}" >> "$hosts_file"
+        fi
     fi
 
     # --- Enable IPv6 on the default Podman network for dual-stack containers ---
