@@ -509,6 +509,16 @@ UT_TEST_CASE_IDS = {
             284: "test_the_run_lists_the_endpoints_written_to_build_status",
         },
     ),
+    **_module_cases(
+        "test_dual_stack_helpers.py",
+        {
+            285: "test_the_configured_provider_is_read_and_defaults_to_minio",
+            286: "test_a_missing_config_defaults_to_minio",
+            287: "test_the_gate_skips_the_local_minio_checks_for_an_external_provider",
+            288: "test_the_gate_is_off_unless_the_caller_asks_for_it",
+            289: "test_the_gate_passes_for_minio_with_a_running_service",
+        },
+    ),
 }
 
 if len(set(UT_TEST_CASE_IDS.values())) != len(UT_TEST_CASE_IDS):
