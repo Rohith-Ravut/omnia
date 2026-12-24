@@ -134,6 +134,7 @@ Test (transport) credentials and product (domain) credentials are separate:
 | Option | Writes | Read by |
 |---|---|---|
 | `--set-creds`, `--update-creds`, `--creds-stdin` | `test_creds.yml` + `.test_creds.key` (0600, gitignored) | The test framework (OIM SSH password) |
+| `--set-gitlab-verify-token`, `--gitlab-verify-token-stdin` | the same `test_creds.yml` (`gitlab_verify_token`, a `read_api` token) | The external GitLab cleanup checks, after the cleanup removed the credential store |
 | `--set-domain-creds [--domain X]`, `--update-domain-creds`, `--domain-creds-stdin [--domain X]` | The domain stores below | The product playbooks |
 
 | Domain | Store under `<DOMAIN>_DATA_PATH/input/$OMNIA_PROJECT_NAME/` |

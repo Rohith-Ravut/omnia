@@ -171,7 +171,7 @@ CLEANUP_TAGS = {
     "build_stream": "cleanup",
 }
 SAFE_EXTRA_VAR = re.compile(r"^[A-Za-z0-9_]{1,40}=(true|false)$")
-TEST_CREDENTIALS = ("orchestrator", "telemetry")
+TEST_CREDENTIALS = ("orchestrator", "telemetry", "build_stream")
 BAO_TIMEOUT = 30
 SSH_RETRIES = 5
 SSH_RETRY_WAIT = 10
@@ -672,7 +672,7 @@ def cleanup_verify(domain: str) -> int:
               f"log of cleanup_{domain}, fix the cause and run the pipeline again")
     extra = "--marker cleanup" if domain == "utils" else ""
     missing = f"echo 'No Omnia venv on the OIM, nothing to verify for {domain}'; exit 0"
-    rc = _stage_test_files(cluster, domain)
+    rc = _stage_test_files(cluster, domain, bao=bool(_env("VAULT_ID_TOKEN")))
     if not rc:
         rc = _fvt(domain, "cleanup", "verify", extra, missing)
     return _mark(f"test_cleanup_{domain}", rc)
@@ -1157,8 +1157,10 @@ def _stage_test_files(cluster: str, domain: str, bao: bool = False) -> int:
     The files of ``clusters/<cluster>/inputs/test/<domain>/`` replace the defaults of the
     checkout (an absent file keeps the default). The credentials come from the File variable
     ``<CLUSTER>_TEST_CREDS`` and, with ``bao`` (a job that has the OpenBao token), for
-    orchestrator and telemetry from the OpenBao secret ``test_<domain>``, which wins. They are
-    vault-encrypted on the OIM.
+    orchestrator, telemetry and build_stream from the OpenBao secret ``test_<domain>``, which wins. They are
+    vault-encrypted on the OIM. The build_stream secret holds the optional read-only
+    ``gitlab_verify_token`` that the cleanup checks of an external GitLab use after the cleanup removed
+    the Build Stream credential store.
     """
     if _dry_run(f"copy the test config of {domain} to the OIM"):
         return 0

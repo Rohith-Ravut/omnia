@@ -208,10 +208,20 @@ def external_connection(host: Any) -> Dict[str, Any]:
     if not token:
         return {"success": False,
                 "error": f"{GITLAB_EXTERNAL_TOKEN_KEY} is empty in {BSM_CREDENTIALS_FILE}"}
-    connection = {
+    connection = _connection_of(
+        resolved["config"], settings, token, tls, input_dir,
+        str(credentials.get(GITLAB_EXTERNAL_PROJECT_ID_KEY) or ""))
+    _CONNECTION_CACHE["result"] = connection
+    return connection
+
+
+def _connection_of(config: Dict[str, Any], settings: Dict[str, str], token: str,
+                   tls: ssl.SSLContext, input_dir: str, project_id: str) -> Dict[str, Any]:
+    """Return the connection dict of ``external_connection`` for one token."""
+    return {
         "success": True,
         "error": "",
-        "config": resolved["config"],
+        "config": config,
         "input_dir": input_dir,
         "settings": settings,
         "url": settings["url"],
@@ -219,10 +229,33 @@ def external_connection(host: Any) -> Dict[str, Any]:
         "headers": {"PRIVATE-TOKEN": token},
         "tls": tls,
         "project_ref": urllib.parse.quote(settings["project_path"], safe=""),
-        "project_id": str(credentials.get(GITLAB_EXTERNAL_PROJECT_ID_KEY) or ""),
+        "project_id": project_id,
     }
-    _CONNECTION_CACHE["result"] = connection
-    return connection
+
+
+def external_verification_connection(host: Any, token: str) -> Dict[str, Any]:
+    """Resolve the external GitLab endpoint for a verification token of the test credentials.
+
+    ``build_stream.yml --tags cleanup`` removes the credential store, so the cleanup checks
+    cannot use its ``gitlab_api_token``. This builds the same connection from what survives
+    (``build_stream_config.yml``: URL, CA bundle, namespace and project name) and a read-only
+    token supplied through the test credentials. The project is addressed by its path because
+    its numeric ID was stored in the removed credential store. Nothing is cached or logged.
+
+    Returns:
+        The dict of ``external_connection`` (``project_id`` is empty), or success False and error.
+    """
+    resolved = resolve_gitlab_mode(host)
+    problem = _external_input_problem(resolved)
+    if problem:
+        return {"success": False, "error": problem}
+    settings = external_settings(resolved["config"])
+    try:
+        input_dir = domain_input_path(host, BSM_DOMAIN)
+        tls = external_tls(host, settings["ca_path"])
+    except (RuntimeError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}
+    return _connection_of(resolved["config"], settings, token, tls, input_dir, "")
 
 
 def check_gitlab_mode_inputs(host: Any, expected_mode: str = "") -> Dict[str, Any]:
@@ -251,6 +284,7 @@ __all__ = [
     "check_gitlab_mode_inputs",
     "external_connection",
     "external_settings",
+    "external_verification_connection",
     "external_tls",
     "gitlab_mode_of",
     "mode_applies",

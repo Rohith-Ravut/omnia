@@ -42,6 +42,9 @@
 #                                          (with --venv, also recreate .venv/)
 #   ./setup_env.sh --set-creds             Prompt for the OIM SSH password
 #   ./setup_env.sh --update-creds          Update the existing SSH password
+#   ./setup_env.sh --set-gitlab-verify-token   Prompt for the read-only GitLab token used to verify
+#                                          the external GitLab after a cleanup (optional)
+#   approved-secret-provider | ./setup_env.sh --gitlab-verify-token-stdin
 #   approved-secret-provider | ./setup_env.sh --creds-stdin
 #   ./setup_env.sh --set-domain-creds      Prompt every domain store in order
 #   ./setup_env.sh --set-domain-creds --domain build_stream
@@ -153,6 +156,8 @@ PIP_QUIET="--quiet"
 SET_CREDS=false
 UPDATE_CREDS=false
 CREDS_FROM_STDIN=false
+SET_GITLAB_VERIFY_TOKEN=false
+GITLAB_VERIFY_TOKEN_FROM_STDIN=false
 SET_DOMAIN_CREDS=false
 UPDATE_DOMAIN_CREDS=false
 DOMAIN_CREDS_FROM_STDIN=false
@@ -166,6 +171,8 @@ while [[ $# -gt 0 ]]; do
         --set-creds)           SET_CREDS=true; shift ;;
         --update-creds)        UPDATE_CREDS=true; shift ;;
         --creds-stdin)         CREDS_FROM_STDIN=true; shift ;;
+        --set-gitlab-verify-token)       SET_GITLAB_VERIFY_TOKEN=true; shift ;;
+        --gitlab-verify-token-stdin)     GITLAB_VERIFY_TOKEN_FROM_STDIN=true; shift ;;
         --set-domain-creds)    SET_DOMAIN_CREDS=true; shift ;;
         --update-domain-creds) UPDATE_DOMAIN_CREDS=true; shift ;;
         --domain-creds-stdin)  DOMAIN_CREDS_FROM_STDIN=true; shift ;;
@@ -196,9 +203,11 @@ for selected in \
 done
 [ "$ssh_action_count" -le 1 ] || fail "Use only one OIM SSH credential action per invocation."
 [ "$domain_action_count" -le 1 ] || fail "Use only one domain credential action per invocation."
-if [ "$CREDS_FROM_STDIN" = true ] && [ "$DOMAIN_CREDS_FROM_STDIN" = true ]; then
-    fail "Only one credential payload can be read from stdin per invocation."
-fi
+stdin_payloads=0
+for selected in "$CREDS_FROM_STDIN" "$DOMAIN_CREDS_FROM_STDIN" "$GITLAB_VERIFY_TOKEN_FROM_STDIN"; do
+    [ "$selected" = true ] && stdin_payloads=$((stdin_payloads + 1))
+done
+[ "$stdin_payloads" -le 1 ] || fail "Only one credential payload can be read from stdin per invocation."
 
 SELECTED_DOMAINS=("${DOMAINS[@]}")
 if [ -n "$SELECTED_DOMAIN" ]; then
@@ -546,6 +555,29 @@ if value is not None:
     done
 }
 
+# The cleanup checks of an external GitLab cannot use the Build Stream credential store (the
+# cleanup removes it). They use this read-only (read_api) token of the test credentials.
+_gitlab_verify_token_is_set() {
+    _credential_fields_are_set "$CREDS_FILE" "$CREDS_KEY" gitlab_verify_token
+}
+
+_prompt_and_write_gitlab_verify_token() {
+    _credential_cli prompt-and-confirm --message "GitLab verification token (read_api)" </dev/tty \
+        | _credential_cli write-field \
+        --creds-path "$CREDS_FILE" --key-path "$CREDS_KEY" \
+        --field gitlab_verify_token --value-stdin >/dev/null
+    chmod 0600 "$CREDS_FILE" "$CREDS_KEY"
+    ok "GitLab verification token saved: test_creds.yml (encrypted)"
+}
+
+_write_gitlab_verify_token_stdin() {
+    _credential_cli write-field \
+        --creds-path "$CREDS_FILE" --key-path "$CREDS_KEY" \
+        --field gitlab_verify_token --value-stdin >/dev/null
+    chmod 0600 "$CREDS_FILE" "$CREDS_KEY"
+    ok "GitLab verification token saved: test_creds.yml (encrypted)"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 5: SSH credential dispatch (test_creds.yml)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -565,6 +597,18 @@ elif [ "$SET_CREDS" = true ]; then
     else
         echo -e "\n  ${CYAN}Enter SSH password for the target OIM server.${NC}\n"
         _prompt_and_write_ssh_creds
+    fi
+fi
+
+if [ "$GITLAB_VERIFY_TOKEN_FROM_STDIN" = true ]; then
+    info "Reading the GitLab verification token from standard input"
+    _write_gitlab_verify_token_stdin
+elif [ "$SET_GITLAB_VERIFY_TOKEN" = true ]; then
+    if _gitlab_verify_token_is_set && ! _ask_yes_no "  GitLab verification token is already set. Update it?"; then
+        ok "GitLab verification token update skipped."
+    else
+        echo -e "\n  ${CYAN}Enter a read_api token of the automation user for the external GitLab.${NC}\n"
+        _prompt_and_write_gitlab_verify_token
     fi
 fi
 
@@ -608,6 +652,12 @@ if _ssh_credentials_are_set; then
 else
     warn "No SSH credentials (test_creds.yml): only needed when oim_server_ip is set (remote mode)"
     warn "  Set with: ./setup_env.sh --set-creds"
+fi
+if _gitlab_verify_token_is_set; then
+    ok "GitLab verification token: test_creds.yml (encrypted)"
+else
+    info "No GitLab verification token (test_creds.yml): optional, lets the cleanup checks verify an"
+    info "  external GitLab after the credential store is removed. Set with: ./setup_env.sh --set-gitlab-verify-token"
 fi
 DOMAINS_TO_SHOW=()
 if _domain_paths_known; then

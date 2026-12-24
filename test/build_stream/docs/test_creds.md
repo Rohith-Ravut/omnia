@@ -17,6 +17,24 @@ For automation, pipe the password through standard input:
 approved-secret-provider | ./setup_env.sh --creds-stdin
 ```
 
+## GitLab verification token (optional, external GitLab)
+
+`build_stream.yml --tags cleanup` removes the Build Stream credential store, so the cleanup checks
+of an external GitLab (`fvt/cleanup/gitlab_external`) can no longer use its `gitlab_api_token`.
+They use `gitlab_verify_token` of `test_creds.yml` instead: a personal access token of the
+automation user with the **`read_api` scope only** (it reads the group and gets HTTP 404 for the
+deleted project; it cannot change anything). The project is addressed by its path from
+`build_stream_config.yml`.
+
+```bash
+./setup_env.sh --set-gitlab-verify-token                    # hidden prompt
+approved-secret-provider | ./setup_env.sh --gitlab-verify-token-stdin
+```
+
+In the GitLab pipeline the value comes from the OpenBao secret `test_build_stream`, field
+`gitlab_verify_token` (the job `test_cleanup_build_stream` needs the `VAULT_ID_TOKEN` id token).
+Without the token the three checks are skipped as unverified, never reported as passed.
+
 ## Domain credentials
 
 Run the following on the execution OIM. `OMNIA_DATA_PATH`,
