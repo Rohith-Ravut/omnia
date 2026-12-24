@@ -128,3 +128,13 @@ def test_a_missing_secret_keeps_the_existing_credentials(bao, monkeypatch, tmp_p
     assert ci._stage_test_files("automation_cluster", "build_stream", bao=True) == 0
     assert not [path for path, _ in placed if path.endswith("/test_creds.yml")]
     assert any("no test_build_stream credentials" in line for line in bao["said"])
+
+
+def test_the_auth_hash_step_installs_the_suite_requirements_before_it_hashes(monkeypatch):
+    """GIVEN a fresh Omnia venv THEN argon2-cffi (a test requirement) is installed before hash-auth."""
+    monkeypatch.setattr(ci, "install_path", lambda: "/pipeline")
+    script = ci._hash_build_stream_auth("/data/creds.yml", "/data/.key")
+    assert script.index("pip install -q -r requirements.txt") < script.index("hash-auth")
+    assert script.index("cd /pipeline/test/build_stream") < script.index("pip install")
+    assert "library/domain_credentials.py hash-auth" in script
+    assert "chown 10001:10001" in script
