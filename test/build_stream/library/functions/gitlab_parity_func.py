@@ -640,4 +640,9 @@ def check_gitlab_token_expiry_resilience(
         ("Post-revocation validate result", exp_found, bool(expired_run_result)),
         ("Token expiry resilience verification", "BLOCKED: missing token revocation data", False),
     ]
-    return summarize_probes("gitlab_token_expiry_resilience", probes)
+    result = summarize_probes("gitlab_token_expiry_resilience", probes)
+    result["blocked_reason"] = (
+        "needs validate results recorded before and after the external token was revoked; "
+        f"baseline: {init_found}, after revocation: {exp_found}"
+    )
+    return result

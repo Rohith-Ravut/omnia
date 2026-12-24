@@ -504,3 +504,14 @@ class TestLiveProbeContracts:
         assert res is not None
         assert res["stage_result"] == "passed"
         assert res["image_group_status"] == "READY"
+
+
+def test_token_expiry_without_revocation_data_is_reported_as_blocked_not_failed():
+    """GIVEN external mode and no recorded revocation run THEN the check names why it is blocked."""
+    with patch("library.functions.gitlab_parity_func.resolve_gitlab_mode",
+               return_value={"success": True, "mode": "external"}), \
+            patch("library.functions.gitlab_parity_func.collect_live_token_revocation_data",
+                  return_value=None):
+        result = check_gitlab_token_expiry_resilience(MagicMock())
+    assert not result["success"]
+    assert "before and after the external token was revoked" in result["blocked_reason"]
