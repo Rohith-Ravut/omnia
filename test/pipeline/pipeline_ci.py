@@ -172,6 +172,9 @@ CLEANUP_TAGS = {
 }
 SAFE_EXTRA_VAR = re.compile(r"^[A-Za-z0-9_]{1,40}=(true|false)$")
 TEST_CREDENTIALS = ("orchestrator", "telemetry", "build_stream")
+# Domains whose OpenBao test secret is a mapping of named fields (never "the whole file in one
+# field"), and the fields they may hold.
+TEST_CREDENTIAL_FIELDS = {"build_stream": ("oim_password", "gitlab_verify_token")}
 BAO_TIMEOUT = 30
 SSH_RETRIES = 5
 SSH_RETRY_WAIT = 10
@@ -992,8 +995,8 @@ def _bao_call(url: str, data: Optional[dict] = None, token: str = "") -> dict:
         raise RuntimeError(f"OpenBao request failed: {exc.__class__.__name__}") from exc
 
 
-def bao_secret(name: str) -> Optional[str]:
-    """Return the credential file text of OpenBao secret `name`, or None (names only in logs)."""
+def bao_fields(name: str) -> Optional[Dict[str, Any]]:
+    """Return the fields of OpenBao secret `name`, or None (names only in logs)."""
     server, role = _env("BAO_SERVER_URL").rstrip("/"), _env("BAO_AUTH_ROLE")
     jwt, path = _env("VAULT_ID_TOKEN"), _env("BAO_DATA_PATH").strip("/")
     if not server:
@@ -1015,12 +1018,40 @@ def bao_secret(name: str) -> Optional[str]:
         return None
     data = reply.get("data") or {}
     fields = data["data"] if isinstance(data.get("data"), dict) else data
-    fields = {k: v for k, v in fields.items() if k != "metadata"}
+    return {k: v for k, v in fields.items() if k != "metadata"} or None
+
+
+def render_mapping(fields: Dict[str, Any]) -> str:
+    """Return ``fields`` as the text of a YAML mapping, one ``key: "value"`` line per field."""
+    return "".join(f"{key}: {json.dumps(value)}\n" for key, value in fields.items())
+
+
+def bao_secret(name: str) -> Optional[str]:
+    """Return the credential file text of OpenBao secret `name`, or None (names only in logs).
+
+    A secret with exactly one string field holds the text of the whole file in that field.
+    """
+    fields = bao_fields(name)
     if not fields:
         return None
     if len(fields) == 1 and isinstance(next(iter(fields.values())), str):
         return json.dumps(next(iter(fields.values()))) + "\n"
-    return "".join(f"{key}: {json.dumps(value)}\n" for key, value in fields.items())
+    return render_mapping(fields)
+
+
+def secret_fields_problem(domain: str, fields: Dict[str, Any]) -> str:
+    """Return what is wrong with the named fields of a test secret ("" = valid); names only."""
+    unknown = sorted(set(fields) - set(TEST_CREDENTIAL_FIELDS[domain]))
+    invalid = sorted(key for key, value in fields.items()
+                     if key not in unknown
+                     and (not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value))
+    problems = []
+    if unknown:
+        problems.append(f"unknown field(s) {', '.join(unknown)} (allowed: "
+                        f"{', '.join(TEST_CREDENTIAL_FIELDS[domain])})")
+    if invalid:
+        problems.append(f"field(s) {', '.join(invalid)} must be a non-empty single-line string")
+    return "; ".join(problems)
 
 
 def _encrypt(file_path: str, key_path: str, venv: bool) -> str:
@@ -1181,7 +1212,16 @@ def _stage_test_files(cluster: str, domain: str, bao: bool = False) -> int:
             if _put(f"{target}/test_creds.yml", handle.read()):
                 return 1
     if bao and domain in TEST_CREDENTIALS:
-        text = bao_secret(f"test_{domain}")
+        if domain in TEST_CREDENTIAL_FIELDS:
+            fields = bao_fields(f"test_{domain}")
+            problem = secret_fields_problem(domain, fields) if fields else ""
+            if problem:
+                _say(f"ERROR: OpenBao secret test_{domain}: {problem}. HOW TO FIX: store the "
+                     f"values as separate named fields of the secret")
+                return 1
+            text = render_mapping(fields) if fields else None
+        else:
+            text = bao_secret(f"test_{domain}")
         if text is None:
             _say(f"WARNING: no test_{domain} credentials from OpenBao, using the existing ones")
         elif _put(f"{target}/test_creds.yml", text.encode()):

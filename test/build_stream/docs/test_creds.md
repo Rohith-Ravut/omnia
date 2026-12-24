@@ -33,6 +33,10 @@ approved-secret-provider | ./setup_env.sh --gitlab-verify-token-stdin
 
 In the GitLab pipeline the value comes from the OpenBao secret `test_build_stream`, field
 `gitlab_verify_token` (the job `test_cleanup_build_stream` needs the `VAULT_ID_TOKEN` id token).
+The secret is read as a mapping of named fields, also when it has only one: the allowed fields are
+`oim_password` and `gitlab_verify_token`, each a non-empty single-line string. Any other field, or an
+invalid value, stops the job at once; the message names the field and never prints the value.
+(Unlike the orchestrator and telemetry secrets, a single field is never taken as the whole file.)
 Without the token the three checks are skipped as unverified, never reported as passed.
 
 ## Domain credentials
