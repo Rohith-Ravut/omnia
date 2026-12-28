@@ -298,7 +298,7 @@ _deps_cache_dir() {
 _collections_installed() {
     local req_yml="$1"
     local collections_dir="${HOME}/.ansible/collections/ansible_collections"
-    local missing=0 line name ns nm version installed_version manifest
+    local missing=0 line="" name="" ns="" nm="" version="" installed_version="" manifest=""
     local version_re='version:[[:space:]]*"?([^[:space:]"]+)'
 
     while IFS= read -r line; do
