@@ -66,6 +66,11 @@
       {{ discovery_ome_connectivity_success_status }}
   when: discovery_mechanism != "magellan"
 
+- name: Record that no discovery console endpoint applies
+  ansible.builtin.set_fact:
+    discovery_ome_connectivity_status: "not applicable (direct iDRAC Redfish)"
+  when: discovery_mechanism == "magellan"
+
 - name: Display discovery console endpoint connectivity result
   ansible.builtin.debug:
     msg: "{{ discovery_ome_connectivity_success_msg }}"
