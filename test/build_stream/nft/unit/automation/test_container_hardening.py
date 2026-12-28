@@ -322,6 +322,18 @@ def test_final_play_reapplies_credential_ownership_on_every_run():
     assert role_call == {"name": "deploy_bsm", "tasks_from": "fix_credential_ownership.yml"}
 
 
+def test_restart_state_is_owned_by_api_container(bsm_vars):
+    """restart_state is owned by the API container user, not root, so the API can write."""
+    task = _task(
+        BSM / "tasks" / "set_container_permissions.yml",
+        "Ensure restart_state directory is owned by the API container",
+    )
+    spec = task["ansible.builtin.file"]
+    assert spec["owner"] == "{{ build_stream_container_uid }}"
+    assert spec["group"] == "{{ build_stream_container_gid }}"
+    assert spec["mode"] == "0750"
+
+
 # --------------------------------------------------------------------------
 # Idempotent install and cleanup
 # --------------------------------------------------------------------------

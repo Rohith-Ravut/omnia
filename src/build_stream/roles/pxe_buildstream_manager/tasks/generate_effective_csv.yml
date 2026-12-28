@@ -23,10 +23,19 @@
 #   - restart_state_dir Base restart state directory (without job_id suffix)
 ---
 
+- name: Ensure restart_state base directory exists with correct ownership
+  ansible.builtin.file:
+    path: "{{ restart_state_dir }}"
+    state: directory
+    owner: "{{ build_stream_container_uid | default(10001) }}"
+    group: "{{ build_stream_container_gid | default(10001) }}"
+    mode: "0750"
+
 - name: Ensure job-specific restart_state directory exists
   ansible.builtin.file:
     path: "{{ restart_state_dir }}/{{ job_id }}"
     state: directory
+    owner: "{{ build_stream_container_uid | default(10001) }}"
     mode: "0755"
 
 # --- Step 1: Read current inventory from pxe_mapping_file.csv ---
