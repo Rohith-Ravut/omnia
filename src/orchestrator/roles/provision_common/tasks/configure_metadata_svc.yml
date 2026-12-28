@@ -372,6 +372,16 @@
   ansible.builtin.set_fact:
     functional_group_name: "{{ fg_name }}"
 
+- name: Resolve hosts of this functional group that have host-specific mounts
+  ansible.builtin.set_fact:
+    host_mount_fg_hosts: >-
+      {{ (hostvars['localhost']['read_mapping_file']['dict'] | default({}))
+         | dict2items | map(attribute='value')
+         | selectattr('FUNCTIONAL_GROUP_NAME', 'equalto', fg_name)
+         | map(attribute='HOSTNAME')
+         | select('in', (host_mount_map | default({})).keys() | list)
+         | list }}
+
 - name: Default etcd_disk_entry to none
   ansible.builtin.set_fact:
     etcd_disk_entry: null

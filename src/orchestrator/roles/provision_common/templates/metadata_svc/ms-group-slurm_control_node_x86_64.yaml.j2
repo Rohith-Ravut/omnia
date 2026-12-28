@@ -339,8 +339,7 @@
         - {{ cmd }}
 {% endfor %}
 {% endif %}
-{# mount_config host_mount_map block removed - incompatible with Pongo2 validation #}
-{# When mount_config bolt-on is needed, implement as a shell script in write_files #}
+{% include 'configure_host_mounts.yaml.j2' %}
 {% set fg_swap = metadata_svc_groups_dict.get(functional_group_name, {}).get('swap', {}) %}
 {% include 'configure_swap.yaml.j2' %}
         - mount -av

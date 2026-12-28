@@ -1,0 +1,19 @@
+{# Apply the host-specific mounts of storage_config.yml (mounts with "groups:") #}
+{# Rendered per host as a shell block guarded by the node hostname, so no metadata-service templating is needed on the node #}
+{% for host_name in host_mount_fg_hosts | default([]) %}
+{% set host_entry = (host_mount_map | default({})).get(host_name, {}) %}
+{% if host_entry %}
+        - |
+          if [ "$(hostname -s)" = "{{ host_name }}" ]; then
+{% for host_mount in host_entry.get('mounts', []) %}
+            mkdir -pv {{ host_mount[1] }}
+            echo "{{ host_mount | join(' ') }}" >> /etc/fstab
+{% endfor %}
+            mount -av
+{% for host_cmd in host_entry.get('runcmd', []) %}
+            {{ host_cmd }}
+{% endfor %}
+            mount -av
+          fi
+{% endif %}
+{% endfor %}
