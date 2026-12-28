@@ -341,6 +341,53 @@ def _validate_swap(
             )
 
 
+def _validate_mount_sources(
+    storage_data: dict[str, Any],
+    errors: list[str],
+    logger: Logger | None,
+) -> None:
+    """Validate that mount sources exist on the OIM or NFS server."""
+    entries = storage_data.get("mounts", [])
+    if not isinstance(entries, list):
+        return
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        name = _entry_name("mounts", index, entry)
+        source = entry.get("source", "")
+        if not isinstance(source, str) or not source:
+            continue
+
+        # Check if it's an NFS mount (contains ":")
+        if ":" in source:
+            # NFS mount: server:path
+            parts = source.split(":", 1)
+            server = parts[0]
+            path = parts[1] if len(parts) > 1 else ""
+
+            # If the server is the OIM itself, check if the path exists locally
+            # This is a common case where the OIM is also the NFS server
+            if server in ("localhost", "127.0.0.1") or server == os.getenv("HOSTNAME", ""):
+                if not os.path.exists(path):
+                    record_error(
+                        errors,
+                        logger,
+                        msg.storage_nfs_source_not_exist_msg(name, source, server),
+                    )
+            # For remote NFS servers, we skip validation since we can't reliably
+            # check without credentials and network access. The runtime will fail
+            # clearly if the export doesn't exist.
+        else:
+            # Local bind mount or NFS without explicit server (uses default)
+            # Check if the source path exists on the OIM
+            if not os.path.exists(source):
+                record_error(
+                    errors,
+                    logger,
+                    msg.storage_bind_source_not_exist_msg(name, source),
+                )
+
+
 def _is_valid_hybrid_flexible_group(
     group: str,
     orchestrator_data: dict[str, Any],
@@ -598,6 +645,7 @@ def validate(
     _validate_duplicate_mount_points(
         effective_storage_data, known_functional_groups, errors, logger
     )
+    _validate_mount_sources(effective_storage_data, errors, logger)
     _validate_swap(effective_storage_data, errors, logger)
     _validate_local_storage(effective_storage_data, known_functional_groups, errors, logger)
     if mapped_rows is not None:
