@@ -16,8 +16,11 @@
 from __future__ import annotations
 
 import csv
+import ipaddress
 import json
 import os
+import re
+import socket
 from collections import defaultdict
 from logging import Logger
 from typing import Any
@@ -341,51 +344,69 @@ def _validate_swap(
             )
 
 
+def _is_oim_address(host: str) -> bool:
+    """Return True when host names this OIM (hostname, loopback or a local IP)."""
+    if host in ("localhost", socket.gethostname(), socket.getfqdn()):
+        return True
+    try:
+        family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+    except ValueError:
+        return False
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.bind((host, 0))
+    except OSError:
+        return False
+    return True
+
+
 def _validate_mount_sources(
     storage_data: dict[str, Any],
     errors: list[str],
     logger: Logger | None,
 ) -> None:
-    """Validate that mount sources exist on the OIM or NFS server."""
+    """Check mount sources that the OIM can verify.
+
+    Only two kinds of source are checked: an NFS export served by this OIM
+    (``<oim address>:/path``) and an absolute path under a mount that the OIM
+    itself mounts (``mount_on_oim``).  Devices, UUID=/LABEL= selectors, CIFS
+    shares, remote NFS servers and node-local paths cannot be verified from
+    the OIM and are skipped.
+    """
     entries = storage_data.get("mounts", [])
     if not isinstance(entries, list):
         return
+    oim_roots = [
+        str(entry["mount_point"]).rstrip("/")
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("mount_on_oim")
+        and str(entry.get("mount_point", "")).startswith("/")
+    ]
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             continue
         name = _entry_name("mounts", index, entry)
         source = entry.get("source", "")
-        if not isinstance(source, str) or not source:
+        if not isinstance(source, str):
             continue
-
-        # Check if it's an NFS mount (contains ":")
-        if ":" in source:
-            # NFS mount: server:path
-            parts = source.split(":", 1)
-            server = parts[0]
-            path = parts[1] if len(parts) > 1 else ""
-
-            # If the server is the OIM itself, check if the path exists locally
-            # This is a common case where the OIM is also the NFS server
-            if server in ("localhost", "127.0.0.1") or server == os.getenv("HOSTNAME", ""):
-                if not os.path.exists(path):
-                    record_error(
-                        errors,
-                        logger,
-                        msg.storage_nfs_source_not_exist_msg(name, source, server),
-                    )
-            # For remote NFS servers, we skip validation since we can't reliably
-            # check without credentials and network access. The runtime will fail
-            # clearly if the export doesn't exist.
-        else:
-            # Local bind mount or NFS without explicit server (uses default)
-            # Check if the source path exists on the OIM
-            if not os.path.exists(source):
+        nfs = re.fullmatch(r"([A-Za-z0-9_.-]+):(/\S*)", source)
+        if nfs:
+            server, path = nfs.groups()
+            if _is_oim_address(server) and not os.path.exists(path):
                 record_error(
                     errors,
                     logger,
-                    msg.storage_bind_source_not_exist_msg(name, source),
+                    msg.storage_nfs_source_not_exist_msg(name, source, server),
                 )
+        elif source.startswith("/") and not source.startswith(("//", "/dev/")):
+            if any(source == root or source.startswith(root + "/") for root in oim_roots):
+                if not os.path.exists(source):
+                    record_error(
+                        errors,
+                        logger,
+                        msg.storage_bind_source_not_exist_msg(name, source),
+                    )
 
 
 def _is_valid_hybrid_flexible_group(
